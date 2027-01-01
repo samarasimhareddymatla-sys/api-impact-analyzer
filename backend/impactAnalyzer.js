@@ -17,6 +17,38 @@ function reference(node, variable) {
 export function analyzeCode(code, variable, changes) {
   if (!code.trim()) return [];
   const impacts = [];
+  function checkDestructuring({ node }) {
+  if (node.id.type !== 'ObjectPattern' || !node.init) return;
+
+  const base = reference(node.init, variable);
+  if (!base) return;
+
+  for (const property of node.id.properties) {
+    if (property.type !== 'ObjectProperty') continue;
+    if (property.computed) continue;
+
+    const key = property.key.name ?? property.key.value;
+    const path = childPath(base, key);
+
+    const change = relevant.find(
+      (item) => item.path === path
+    );
+
+    if (change) {
+      if (impacts.length >= 200) {
+        throw invalid('Too many references. Paste a smaller snippet.');
+      }
+
+      impacts.push({
+        line: property.key.loc.start.line,
+        field: change.path,
+        path,
+        operation: 'destructure',
+        kind: change.kind,
+      });
+    }
+  }
+}
   const relevant = changes.filter((c) => c.kind !== 'Added');
   function check({ node, parent }) {
     if (parent.object === node && reference(parent, variable)) return;
@@ -30,7 +62,7 @@ export function analyzeCode(code, variable, changes) {
     if (impacts.length >= 200) throw invalid('Too many references. Paste a smaller snippet.');
     const operation = methodCall && !node.computed ? node.property.name + '()' : 'read';
     impacts.push({
-      line: node.loc.start.line,
+      line: node.property.loc?.start.line ?? node.loc.start.line,
       field: change.path,
       path,
       operation,
@@ -43,7 +75,8 @@ export function analyzeCode(code, variable, changes) {
       plugins: ['jsx'],
       allowReturnOutsideFunction: true,
     });
-    traverse(tree, { MemberExpression: check, OptionalMemberExpression: check });
+    traverse(tree, { MemberExpression: check, OptionalMemberExpression: check , VariableDeclarator: checkDestructuring,
+});
   } catch (error) {
     if (error.status) throw error;
     throw invalid(

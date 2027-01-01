@@ -161,3 +161,31 @@ it('detects incompatible types even when null is present', () => {
   expect(changes[0].kind).toBe('Type changed');
   expect(changes[0].severity).toBe('High');
 });
+it('detects the correct multiline property location', () => {
+  const code = 'const pin = user\n  .address\n  .pincode;';
+  const changes = diff(
+    { address: { pincode: 500075 } },
+    { address: {} }
+  );
+
+  const result = analyzeCode(code, 'user', changes);
+
+  expect(result).toHaveLength(1);
+  expect(result[0].line).toBe(3);
+});
+
+it('detects destructured properties', () => {
+  const code = 'const { name, email } = user;';
+  const changes = diff(
+    { name: 'Test', email: 'test@example.com' },
+    {}
+  );
+
+  const result = analyzeCode(code, 'user', changes);
+
+  expect(result).toHaveLength(2);
+  expect(result.map(item => item.path)).toEqual([
+    '$.name',
+    '$.email'
+  ]);
+});
