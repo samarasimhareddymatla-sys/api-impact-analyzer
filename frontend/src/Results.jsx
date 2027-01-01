@@ -16,6 +16,17 @@ function download(report) {
 
 export default function Results({ report: r, ai, run, busy, show, compare }) {
   const count = (kind) => r.changes.filter((c) => c.kind === kind).length;
+  const highCount = r.changes.filter(
+  (change) => change.severity === 'High'
+).length;
+
+const reviewCount = r.changes.filter(
+  (change) => change.severity === 'Review'
+).length;
+
+const lowCount = r.changes.filter(
+  (change) => change.severity === 'Low'
+).length;
   function explain() {
     run(async () => show(await api('/explain', 'POST', { reportId: r._id })));
   }
@@ -49,6 +60,16 @@ export default function Results({ report: r, ai, run, busy, show, compare }) {
           ['Removed', count('Removed'), 'red'],
           ['Added', count('Added'), 'green'],
           ['Frontend references', r.impacts.length],
+        ]}
+      />
+      <h2>Severity summary</h2>
+
+      <Stats
+        items={[
+          ['High severity', highCount, 'red'],
+          ['Review required', reviewCount, 'amber'],
+          ['Low severity', lowCount, 'green'],
+          ['Total changes', r.changes.length]
         ]}
       />
       <h2>Contract changes</h2>
