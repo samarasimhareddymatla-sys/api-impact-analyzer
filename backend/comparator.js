@@ -59,13 +59,32 @@ export function compare(previous, current, optional = []) {
     } else if (!to) {
       kind = 'Removed';
       if (optional.includes(path)) severity = 'Review';
-    } else if (from.includes('empty') || to.includes('empty')) {
-      kind = 'Array evidence changed';
-      severity = 'Review';
-    } else if (to.split(' | ').includes('null')) {
-      kind = 'Nullable';
-      severity = 'Review';
-    }
+    } 
+    else {
+  const getTypes = (value) =>
+    value.split(' | ').filter(
+      (type) => type !== 'empty' && type !== 'null'
+    );
+
+  const oldTypes = getTypes(from);
+  const newTypes = getTypes(to);
+
+  const typeChanged =
+    oldTypes.length > 0 &&
+    newTypes.length > 0 &&
+    oldTypes.join('|') !== newTypes.join('|');
+
+  if (typeChanged) {
+    kind = 'Type changed';
+    severity = 'High';
+  } else if (from.includes('empty') || to.includes('empty')) {
+    kind = 'Array evidence changed';
+    severity = 'Review';
+  } else {
+    kind = 'Nullable';
+    severity = 'Review';
+  }
+}
     changes.push({ path, from: from || '—', to: to || '—', kind, severity });
   }
   return changes;

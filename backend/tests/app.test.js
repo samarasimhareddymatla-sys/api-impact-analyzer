@@ -142,3 +142,22 @@ it('deletes a project with reports', async () => {
     .expect(200);
   await agent.get('/api/reports').expect(200, []);
 });
+it('detects empty array changing to string', () => {
+  const changes = diff(
+    { items: [] },
+    { items: 'x' }
+  );
+
+  expect(changes[0].kind).toBe('Type changed');
+  expect(changes[0].severity).toBe('High');
+});
+
+it('detects incompatible types even when null is present', () => {
+  const changes = diff(
+    [{ x: 1 }],
+    [{ x: 'bad' }, { x: null }]
+  );
+
+  expect(changes[0].kind).toBe('Type changed');
+  expect(changes[0].severity).toBe('High');
+});
