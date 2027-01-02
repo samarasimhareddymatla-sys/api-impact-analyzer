@@ -1,136 +1,87 @@
 import { useState } from 'react';
-import { Folder, Plus, Pencil, Trash2, ArrowRight, FlaskConical } from 'lucide-react';
 import { api } from './api';
 import { ReportTable } from './History';
 
-export function Stats({ items }) {
-  return (
-    <div className="stats">
-      {items.map(([name, value, color]) => (
-        <div key={name}>
-          <small>{name}</small>
-          <strong className={color}>{value}</strong>
-        </div>
-      ))}
-    </div>
-  );
-}
-export default function Dashboard(props) {
-  const {
-    data: { projects, reports },
-    run,
-    busy,
-    refresh,
-    compare,
-  } = props;
+export default function Dashboard({ data, run, refresh, compare, show }) {
   const [editing, setEditing] = useState(null);
-  function save(e) {
-    e.preventDefault();
-    const values = Object.fromEntries(new FormData(e.target));
+  const { projects, reports } = data;
+  const breaking = reports.filter(r => r.status === 'Potentially breaking').length;
+  const unchanged = reports.filter(r => r.status === 'Unchanged').length;
+
+  function save(event) {
+    event.preventDefault();
+    const project = Object.fromEntries(new FormData(event.currentTarget));
     run(async () => {
-      if (editing._id) await api('/projects/' + editing._id, 'PUT', values);
-      else await api('/projects', 'POST', values);
+      if (editing._id) await api('/projects/' + editing._id, 'PUT', project);
+      else await api('/projects', 'POST', project);
       setEditing(null);
       await refresh();
     });
   }
+
   function remove(project) {
-    if (confirm('Delete ' + project.name + ' and all its reports?'))
-      run(async () => {
-        await api('/projects/' + project._id, 'DELETE');
-        setEditing(null);
-        await refresh();
-      });
-  }
-  function demo() {
+    if (!confirm('Delete ' + project.name + ' and all its reports?')) return;
     run(async () => {
-      const sample =
-        projects.find((p) => p.name === 'Employee portal') ||
-        (await api('/projects', 'POST', {
-          name: 'Employee portal',
-          description: 'Sample API comparison',
-        }));
+      await api('/projects/' + project._id, 'DELETE');
+      setEditing(null);
       await refresh();
-      compare(sample._id, true);
     });
   }
+
+  function openSample() {
+    run(async () => {
+      let project = projects.find(p => p.name === 'Employee portal');
+      if (!project) {
+        project = await api('/projects', 'POST', { name: 'Employee portal', description: 'Sample API' });
+        await refresh();
+      }
+      compare(project._id, true);
+    });
+  }
+
   return (
     <>
-      <div className="title">
+      <div className="row between">
         <h1>Dashboard</h1>
-        <button className="primary" onClick={() => setEditing({})}>
-          <Plus />
-          New project
-        </button>
-      </div>
-      <Stats
-        items={[
-          ['Projects', projects.length],
-          ['Comparisons', reports.length],
-          [
-            'Potentially breaking',
-            reports.filter((r) => r.status === 'Potentially breaking').length,
-            'red',
-          ],
-          ['Unchanged', reports.filter((r) => r.status === 'Unchanged').length, 'green'],
-        ]}
-      />
-      <div className="banner row between">
-        <div>
-          <h3>
-            <FlaskConical /> Try a sample comparison
-          </h3>
-          <p>Trace a change in the employee API to five frontend references.</p>
+        <div className="row">
+          <button className="secondary" onClick={openSample}>Open sample</button>
+          <button onClick={() => setEditing({})}>New project</button>
         </div>
-        <button disabled={busy} onClick={demo}>
-          Open sample <ArrowRight />
-        </button>
       </div>
+      <div className="summary">
+        <span>Projects <b>{projects.length}</b></span>
+        <span>Comparisons <b>{reports.length}</b></span>
+        <span>Potentially breaking <b>{breaking}</b></span>
+        <span>Unchanged <b>{unchanged}</b></span>
+      </div>
+
       {editing && (
-        <form key={editing._id || 'new'} className="panel stack" onSubmit={save}>
+        <form key={editing._id || 'new'} className="edit" onSubmit={save}>
           <h2>{editing._id ? 'Edit project' : 'New project'}</h2>
-          <label>
-            Project name
-            <input name="name" defaultValue={editing.name} required maxLength="80" autoFocus />
-          </label>
-          <label>
-            Description
-            <input name="description" defaultValue={editing.description} maxLength="300" />
-          </label>
+          <label>Project name<input name="name" defaultValue={editing.name} required maxLength="80" autoFocus /></label>
+          <label>Description<input name="description" defaultValue={editing.description} maxLength="300" /></label>
           <div className="row">
-            <button disabled={busy} className="primary">
-              Save project
-            </button>
-            <button type="button" onClick={() => setEditing(null)}>
-              Cancel
-            </button>
+            <button>Save project</button>
+            <button type="button" className="secondary" onClick={() => setEditing(null)}>Cancel</button>
           </div>
         </form>
       )}
+
       <h2>Projects</h2>
-      <div className="panel">
-        {projects.length === 0 && <p>Create your first project or open the sample above.</p>}
-        {projects.map((p) => (
-          <div key={p._id} className="project row">
-            <Folder />
-            <div className="grow">
-              <b>{p.name}</b>
-              <p>{p.description}</p>
-            </div>
-            <button className="icon" title="Edit project" onClick={() => setEditing(p)}>
-              <Pencil />
-            </button>
-            <button className="icon" title="Delete project" onClick={() => remove(p)}>
-              <Trash2 />
-            </button>
-            <button onClick={() => compare(p._id)}>
-              Compare <ArrowRight />
-            </button>
+      {!projects.length && <p>Create a project or open the sample to compare two employee responses.</p>}
+      {projects.map(project => (
+        <div className="row between project" key={project._id}>
+          <div><b>{project.name}</b><div className="muted">{project.description}</div></div>
+          <div className="row">
+            <button className="link" onClick={() => compare(project._id)}>Compare</button>
+            <button className="link" onClick={() => setEditing(project)}>Edit</button>
+            <button className="link danger" onClick={() => remove(project)}>Delete</button>
           </div>
-        ))}
-      </div>
+        </div>
+      ))}
+
       <h2>Recent comparisons</h2>
-      <ReportTable {...props} rows={reports.slice(0, 5)} />
+      <ReportTable rows={reports.slice(0, 5)} projects={projects} run={run} refresh={refresh} show={show} />
     </>
   );
 }

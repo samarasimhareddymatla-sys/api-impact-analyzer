@@ -1,169 +1,114 @@
-import { useState } from 'react';
-import { ArrowRight, Braces, FileCode2 } from 'lucide-react';
 import { api } from './api';
-import oldSample from '../../samples/previous-response.json';
-import newSample from '../../samples/updated-response.json';
-import snippet from '../../samples/frontend-example.jsx?raw';
+import previousSample from '../../samples/previous-response.json';
+import updatedSample from '../../samples/updated-response.json';
+import sampleCode from '../../samples/frontend-example.jsx?raw';
 
-const pretty = (obj) => JSON.stringify(obj, null, 2);
-export default function Compare({ selection, data, run, refresh, show, busy }) {
+export default function Compare({ projects, selection, run, refresh, show }) {
   const sample = selection.sample;
-  const [previous, setPrevious] = useState(sample ? pretty(oldSample) : '');
-  const [current, setCurrent] = useState(sample ? pretty(newSample) : '');
-  const [code, setCode] = useState(sample ? snippet : '');
-  const [problem, setProblem] = useState('');
-  function format() {
+
+  function format(event) {
+    const fields = event.currentTarget.form.elements;
     try {
-      const left = pretty(JSON.parse(previous)),
-        right = pretty(JSON.parse(current));
-      setPrevious(left);
-      setCurrent(right);
-      setProblem('');
+      const previous = JSON.parse(fields.previous.value);
+      const current = JSON.parse(fields.current.value);
+      fields.previous.value = JSON.stringify(previous, null, 2);
+      fields.current.value = JSON.stringify(current, null, 2);
     } catch {
-      setProblem('Both inputs must contain valid JSON.');
+      alert('Enter valid JSON in both response boxes first.');
     }
   }
+
+  function clearInputs(event) {
+    const fields = event.currentTarget.form.elements;
+    fields.previous.value = '';
+    fields.current.value = '';
+    fields.code.value = '';
+    fields.optional.value = '';
+  }
+
   function submit(event) {
     event.preventDefault();
-    setProblem('');
-    const values = Object.fromEntries(new FormData(event.target));
-    values.optional = values.optional
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    // Express expects an array of paths rather than a comma-separated string.
+    values.optional = values.optional.split(',').map(path => path.trim()).filter(Boolean);
+
     run(async () => {
-      const report = await api('/compare', 'POST', { ...values, previous, current, code });
+      const result = await api('/compare', 'POST', values);
       await refresh();
-      show(report);
+      show(result);
     });
   }
-  if (!data.projects.length)
-    return <div className="panel">Create a project or open the sample from Dashboard first.</div>;
+
+  if (!projects.length) {
+    return <p>Create a project or open the sample on the dashboard first.</p>;
+  }
+
   return (
-    <>
+    <form onSubmit={submit}>
       <h1>Compare responses</h1>
-      <form onSubmit={submit} className="stack">
-        <section className="panel fields">
-          <label>
-            Project
-            <select name="projectId" defaultValue={selection.projectId}>
-              {data.projects.map((p) => (
-                <option value={p._id} key={p._id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            API name
-            <input
-              name="apiName"
-              required
-              maxLength="80"
-              placeholder="Get employee"
-              defaultValue={sample ? 'Get employee' : ''}
-            />
-          </label>
-          <label>
-            Method
-            <select name="method">
-              {['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => (
-                <option key={m}>{m}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Endpoint path
-            <input
-              name="endpoint"
-              required
-              maxLength="200"
-              placeholder="/employees/101"
-              defaultValue={sample ? '/employees/101' : ''}
-            />
-          </label>
-        </section>
-        <div className="row between">
-          <h3>
-            <Braces /> JSON responses
-          </h3>
-          <div className="row">
-            <button type="button" onClick={format}>
-              Format JSON
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPrevious('');
-                setCurrent('');
-                setCode('');
-                setProblem('');
-              }}
-            >
-              Clear inputs
-            </button>
-          </div>
+      <div className="fields">
+        <label>Project
+          <select name="projectId" defaultValue={selection.projectId}>
+            {projects.map(p => <option key={p._id} value={p._id}>{p.name}</option>)}
+          </select>
+        </label>
+        <label>API name
+          <input name="apiName" defaultValue={sample ? 'Get employee' : ''} maxLength="80" required />
+        </label>
+        <label>Method
+          <select name="method">
+            <option>GET</option><option>POST</option><option>PUT</option>
+            <option>PATCH</option><option>DELETE</option>
+          </select>
+        </label>
+        <label>Endpoint path
+          <input name="endpoint" defaultValue={sample ? '/employees/101' : ''}
+            placeholder="/employees/101" maxLength="200" required />
+        </label>
+      </div>
+
+      <div className="row between">
+        <h2>JSON responses</h2>
+        <div className="row">
+          <button type="button" className="link" onClick={format}>Format JSON</button>
+          <button type="button" className="link" onClick={clearInputs}>Clear inputs</button>
         </div>
-        {problem && <div className="error">{problem}</div>}
-        <div className="split">
-          {[
-            [previous, setPrevious, 'Previous', 'previousVersion', 'v1'],
-            [current, setCurrent, 'Updated', 'updatedVersion', 'v2'],
-          ].map(([text, set, title, name, version]) => (
-            <section className="editor" key={name}>
-              <div className="row between">
-                <b>{title} response</b>
-                <input
-                  aria-label={title + ' version'}
-                  name={name}
-                  defaultValue={version}
-                  required
-                  maxLength="80"
-                />
-              </div>
-              <textarea
-                aria-label={title + ' response'}
-                placeholder="Paste JSON here"
-                value={text}
-                onChange={(e) => set(e.target.value)}
-                required
-                maxLength="100000"
-                spellCheck="false"
-              />
-            </section>
-          ))}
-        </div>
-        <section className="panel stack">
-          <label>
-            Optional fields in the previous contract
-            <input name="optional" placeholder="$.email, $.address.city" />
+      </div>
+      <div className="fields">
+        <div>
+          <label className="row between">Previous version
+            <input name="previousVersion" defaultValue="v1" maxLength="80" required />
           </label>
-          <p>Separate paths with commas. Missing optional fields are marked for review.</p>
-          <div className="row between">
-            <h3>
-              <FileCode2 /> Frontend code (optional)
-            </h3>
-            <label className="inline">
-              Response variable
-              <input name="variable" defaultValue="user" required />
-            </label>
-          </div>
-          <textarea
-            aria-label="Frontend code"
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            maxLength="30000"
-            placeholder="const name = user.name;"
-            spellCheck="false"
-          />
-          <p>Use sample data without secrets. Only field paths, types and findings are saved.</p>
-        </section>
-        <div className="row end">
-          <button className="primary" disabled={busy}>
-            Compare & save <ArrowRight />
-          </button>
+          <textarea name="previous" aria-label="Previous response" placeholder="Paste previous JSON"
+            defaultValue={sample ? JSON.stringify(previousSample, null, 2) : ''}
+            rows="13" maxLength="100000" spellCheck="false" required />
         </div>
-      </form>
-    </>
+        <div>
+          <label className="row between">Updated version
+            <input name="updatedVersion" defaultValue="v2" maxLength="80" required />
+          </label>
+          <textarea name="current" aria-label="Updated response" placeholder="Paste updated JSON"
+            defaultValue={sample ? JSON.stringify(updatedSample, null, 2) : ''}
+            rows="13" maxLength="100000" spellCheck="false" required />
+        </div>
+      </div>
+      <label>Optional fields in the previous response
+        <input name="optional" placeholder="$.email, $.address.city" />
+      </label>
+      <small>Separate paths with commas. Missing optional fields are marked for review.</small>
+
+      <div className="row between">
+        <h2>Frontend code (optional)</h2>
+        <label className="row">Response variable
+          <input name="variable" defaultValue="user" maxLength="60" required />
+        </label>
+      </div>
+      <textarea name="code" aria-label="Frontend code" placeholder="const name = user.name;"
+        defaultValue={sample ? sampleCode : ''} rows="5" maxLength="30000" spellCheck="false" />
+      <div className="row between">
+        <small>Use sample data without secrets. The endpoint is a label only.</small>
+        <button>Compare &amp; save</button>
+      </div>
+    </form>
   );
 }

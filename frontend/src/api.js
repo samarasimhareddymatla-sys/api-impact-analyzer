@@ -1,13 +1,21 @@
-export async function api(path, method = 'GET', body = {}) {
-  const response = await fetch('/api' + path, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: method === 'GET' ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json().catch(() => ({ error: 'Check that the backend is running.' }));
-  if (!response.ok) {
-    if (response.status === 401) window.dispatchEvent(new Event('signedout'));
-    throw Object.assign(new Error(data.error || 'Request failed.'), { status: response.status });
+// Vite forwards /api to Express in development. Cookies travel with the request.
+export async function api(path, method = 'GET', data = {}) {
+  const options = { method };
+  if (method !== 'GET') {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(data);
   }
-  return data;
+
+  const response = await fetch('/api' + path, options);
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('Cannot reach the API. Check that the backend is running.');
+  }
+
+  const result = await response.json();
+  if (!response.ok) {
+    const error = new Error(result.error || 'Request failed.');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
 }

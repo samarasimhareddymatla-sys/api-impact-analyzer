@@ -1,130 +1,122 @@
 import { useEffect, useState } from 'react';
-import { LayoutDashboard, History as Clock, LogOut, SquareSplitHorizontal } from 'lucide-react';
 import { api } from './api';
-import Login, { Brand } from './Login';
+import Login from './Login';
 import Dashboard from './Dashboard';
 import Compare from './Compare';
 import Results from './Results';
 import History from './History';
 
 export default function App() {
+  const [page, setPage] = useState('Dashboard');
   const [health, setHealth] = useState(null);
   const [data, setData] = useState(null);
-  const [screen, setScreen] = useState('Dashboard');
-  const [report, setReport] = useState(null);
   const [selection, setSelection] = useState({});
+  const [report, setReport] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  function navigate(page) {
-    setScreen(page);
+
+  function goTo(name) {
+    setPage(name);
     setError('');
     window.scrollTo(0, 0);
   }
-  async function refresh() {
-    setData(await api('/dashboard'));
+
+  function signOut() {
+    setData(null);
+    setReport(null);
+    setSelection({});
+    goTo('Dashboard');
   }
-  async function run(task) {
-    setError('');
+
+  // Handle loading and errors in one place for all five screens.
+  async function run(action) {
     setBusy(true);
+    setError('');
     try {
-      await task();
-    } catch (e) {
-      setError(e.message);
+      await action();
+    } catch (err) {
+      if (err.status === 401) signOut();
+      setError(err.message);
       window.scrollTo(0, 0);
     } finally {
       setBusy(false);
     }
   }
-  function logout() {
-    setData(null);
-    setReport(null);
-    setSelection({});
-    navigate('Dashboard');
+
+  async function refresh() {
+    setData(await api('/dashboard'));
   }
+
   useEffect(() => {
-    window.addEventListener('signedout', logout);
     run(async () => {
       const config = await api('/health');
       setHealth(config);
-      if (!config.hasSession) return;
-      try {
-        await refresh();
-      } catch (e) {
-        if (e.status !== 401) throw e;
-      }
+      if (config.hasSession) await refresh();
     });
-    return () => window.removeEventListener('signedout', logout);
   }, []);
+
   function compare(projectId, sample = false) {
     setSelection({ projectId, sample });
-    navigate('Compare');
+    goTo('Compare');
   }
-  function show(row) {
-    setReport(row);
-    navigate('Results');
+
+  function showReport(result) {
+    setReport(result);
+    goTo('Results');
   }
-  const common = { run, busy, data, refresh, compare, show };
-  const alert = error && (
-    <div className="error" role="alert">
-      {error}
-    </div>
-  );
-  if (!health) return <main>{alert || 'Connecting…'}</main>;
-  if (!data) return <Login {...common} mode={health.mode} alert={alert} />;
-  const tabs = [
-    ['Dashboard', LayoutDashboard],
-    ['Compare', SquareSplitHorizontal],
-    ['History', Clock],
-  ];
+
+  function logout() {
+    run(async () => {
+      await api('/auth/logout', 'POST');
+      signOut();
+    });
+  }
+
+  const message = error && <p role="alert">{error}</p>;
+  if (!health && error) {
+    return <main>{message}<button onClick={() => window.location.reload()}>Retry</button></main>;
+  }
+  if (!health) return <main>Connecting to the server...</main>;
+  if (!data) {
+    return <Login mode={health.mode} run={run} refresh={refresh} busy={busy} message={message} />;
+  }
+
   return (
     <>
       <header>
         <nav>
-          <Brand />
-          <div className="tabs">
-            {tabs.map(([name, Icon]) => (
-              <button
-                key={name}
-                className={screen === name ? 'selected' : ''}
-                onClick={() => (name === 'Compare' ? compare() : navigate(name))}
-              >
-                <Icon />
-                {name}
-              </button>
-            ))}
-          </div>
-          <div className="row account">
-            <span className="avatar" title={data.name}>
-              {data.name[0].toUpperCase()}
-            </span>
-            <button
-              className="icon"
-              title="Log out"
-              aria-label="Log out"
-              onClick={() =>
-                run(async () => {
-                  await api('/auth/logout', 'POST');
-                  logout();
-                })
-              }
-            >
-              <LogOut />
-            </button>
-          </div>
+          <strong>API Impact Analyzer</strong>
+          <button disabled={busy} className={page === 'Dashboard' ? 'active' : ''}
+            onClick={() => goTo('Dashboard')}>Dashboard</button>
+          <button disabled={busy} className={page === 'Compare' ? 'active' : ''}
+            onClick={() => compare()}>Compare</button>
+          <button disabled={busy} className={page === 'History' ? 'active' : ''}
+            onClick={() => goTo('History')}>History</button>
+          <button disabled={busy} onClick={logout}>Log out</button>
         </nav>
       </header>
+
       <main>
-        <div className="row between">
-          <small className="caps">Workspace / {screen}</small>
-          <small className="mode">
-            {data.demo ? 'Demo · data resets on backend restart' : 'MongoDB connected'}
-          </small>
+        <div className="row between muted">
+          <span>Signed in as {data.name}</span>
+          <span>{data.demo ? 'Demo data resets on restart' : 'MongoDB connected'}</span>
         </div>
-        {alert}
-        {screen === 'Dashboard' && <Dashboard {...common} />}
-        {screen === 'Compare' && <Compare {...common} selection={selection} />}
-        {screen === 'Results' && <Results {...common} report={report} ai={health.ai} />}
-        {screen === 'History' && <History {...common} />}
+        {message}
+
+        <fieldset disabled={busy}>
+          {page === 'Dashboard' && (
+            <Dashboard data={data} run={run} refresh={refresh} compare={compare} show={showReport} />
+          )}
+          {page === 'Compare' && (
+            <Compare projects={data.projects} selection={selection} run={run} refresh={refresh} show={showReport} />
+          )}
+          {page === 'History' && (
+            <History data={data} run={run} refresh={refresh} show={showReport} />
+          )}
+          {page === 'Results' && (
+            <Results report={report} ai={health.ai} run={run} update={setReport} compare={compare} busy={busy} />
+          )}
+        </fieldset>
       </main>
     </>
   );

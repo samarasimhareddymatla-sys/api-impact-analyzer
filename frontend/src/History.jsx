@@ -1,66 +1,43 @@
 import { useState } from 'react';
-import { Trash2 } from 'lucide-react';
 import { api } from './api';
 
-export function Badge({ value }) {
-  const color = ['High', 'Potentially breaking'].includes(value)
-    ? 'red'
-    : value === 'Review'
-      ? 'amber'
-      : 'green';
-  return <span className={'badge ' + color}>{value}</span>;
-}
-
-export function ReportTable({ rows, data, run, show, refresh }) {
-  function remove(id) {
-    if (confirm('Delete this saved comparison?'))
-      run(async () => {
-        await api('/reports/' + id, 'DELETE');
-        await refresh();
-      });
+// The dashboard and history page share the same report table.
+export function ReportTable({ rows, projects, run, refresh, show }) {
+  function view(id) {
+    run(async () => {
+      const report = await api('/reports/' + id);
+      show(report);
+    });
   }
-  if (!rows.length)
-    return (
-      <div className="panel">
-        <p>No comparisons to show.</p>
-      </div>
-    );
+
+  function remove(id) {
+    if (!confirm('Delete this comparison?')) return;
+    run(async () => {
+      await api('/reports/' + id, 'DELETE');
+      await refresh();
+    });
+  }
+
+  if (!rows.length) return <p>No comparisons to show.</p>;
+
   return (
     <div className="table">
       <table>
-        <thead>
-          <tr>
-            <th>API</th>
-            <th>Project</th>
-            <th>Compared</th>
-            <th>Status</th>
-            <th>Changes</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
+        <thead><tr>
+          <th>API</th><th>Project</th><th>Date</th><th>Status</th><th>Changes</th><th>Actions</th>
+        </tr></thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r._id}>
-              <td>
-                <b>{r.apiName}</b>
-                <p>
-                  {r.previousVersion} → {r.updatedVersion}
-                </p>
-              </td>
-              <td>{data.projects.find((p) => p._id === r.projectId)?.name}</td>
-              <td>{new Date(r.createdAt).toLocaleString()}</td>
-              <td>
-                <Badge value={r.status} />
-              </td>
-              <td>{r.count}</td>
+          {rows.map(report => (
+            <tr key={report._id}>
+              <td>{report.apiName}<br /><small>{report.previousVersion} → {report.updatedVersion}</small></td>
+              <td>{projects.find(p => p._id === report.projectId)?.name}</td>
+              <td>{new Date(report.createdAt).toLocaleString()}</td>
+              <td data-level={report.status}>{report.status}</td>
+              <td>{report.count}</td>
               <td>
                 <div className="row">
-                  <button onClick={() => run(async () => show(await api('/reports/' + r._id)))}>
-                    View
-                  </button>
-                  <button title="Delete report" className="icon" onClick={() => remove(r._id)}>
-                    <Trash2 />
-                  </button>
+                  <button className="link" onClick={() => view(report._id)}>View</button>
+                  <button className="link danger" onClick={() => remove(report._id)}>Delete</button>
                 </div>
               </td>
             </tr>
@@ -70,42 +47,41 @@ export function ReportTable({ rows, data, run, show, refresh }) {
     </div>
   );
 }
-export default function History(props) {
-  const { projects, reports } = props.data;
-  const [query, setQuery] = useState('');
+
+export default function History({ data, run, refresh, show }) {
+  const [search, setSearch] = useState('');
   const [project, setProject] = useState('');
   const [status, setStatus] = useState('');
-  const rows = reports.filter(
-    (r) =>
-      (!project || r.projectId === project) &&
-      (!status || r.status === status) &&
-      (r.apiName + ' ' + r.endpoint).toLowerCase().includes(query.toLowerCase())
-  );
+
+  const rows = data.reports.filter(report => {
+    if (project && report.projectId !== project) return false;
+    if (status && report.status !== status) return false;
+    const text = report.apiName + ' ' + report.endpoint;
+    return text.toLowerCase().includes(search.toLowerCase());
+  });
+
   return (
     <>
       <h1>Comparison history</h1>
-      <div className="filters">
-        <input
-          aria-label="Search"
-          placeholder="Search API name or path"
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <select aria-label="Project filter" onChange={(e) => setProject(e.target.value)}>
-          <option value="">All projects</option>
-          {projects.map((p) => (
-            <option value={p._id} key={p._id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <select aria-label="Status filter" onChange={(e) => setStatus(e.target.value)}>
-          <option value="">All statuses</option>
-          {['Potentially breaking', 'Review', 'Additions only', 'Unchanged'].map((s) => (
-            <option key={s}>{s}</option>
-          ))}
-        </select>
+      <div className="fields">
+        <label>Search
+          <input type="search" placeholder="API name or path" onChange={e => setSearch(e.target.value)} />
+        </label>
+        <label>Project
+          <select onChange={e => setProject(e.target.value)}>
+            <option value="">All projects</option>
+            {data.projects.map(p => <option key={p._id} value={p._id}>{p.name}</option>)}
+          </select>
+        </label>
+        <label>Status
+          <select onChange={e => setStatus(e.target.value)}>
+            <option value="">All statuses</option>
+            <option>Potentially breaking</option><option>Review</option>
+            <option>Additions only</option><option>Unchanged</option>
+          </select>
+        </label>
       </div>
-      <ReportTable {...props} rows={rows} />
+      <ReportTable rows={rows} projects={data.projects} run={run} refresh={refresh} show={show} />
     </>
   );
 }
