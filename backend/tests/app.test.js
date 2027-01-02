@@ -90,6 +90,8 @@ it('saves nine changes and five references without raw samples', async () => {
     .send({ ...example, projectId })
     .expect(201);
   expect(body.changes).toHaveLength(9);
+  expect(body.changes.filter(change => change.severity === 'High')).toHaveLength(6);
+  expect(body.changes.filter(change => change.severity === 'Low')).toHaveLength(3);
   expect(body.impacts).toHaveLength(5);
   expect(JSON.stringify(body)).not.toContain('50000');
   expect(body.code).toBeUndefined();
@@ -188,4 +190,69 @@ it('detects destructured properties', () => {
     '$.name',
     '$.email'
   ]);
+});
+it('keeps a price type change when a list also gains a null item', () => {
+  const changes = diff([{ price: 100 }], [null, { price: '100' }]);
+  expect(changes).toHaveLength(2);
+  expect(changes).toContainEqual({
+    path: '$[].price', from: 'number', to: 'string', kind: 'Type changed', severity: 'High',
+  });
+  expect(changes).toContainEqual(expect.objectContaining({
+    path: '$[]', kind: 'Nullable', severity: 'Review',
+  }));
+  expect(statusFor(changes)).toBe('Potentially breaking');
+  const impacts = analyzeCode('user[0].price.toFixed(2)', 'user', changes);
+  expect(impacts).toEqual([expect.objectContaining({
+    field: '$[].price', kind: 'Type changed', operation: 'toFixed()',
+  })]);
+});
+
+it('detects a missing nested field even if an object becomes nullable', () => {
+  const changes = diff([{ name: 'A' }], [null, {}]);
+  expect(changes).toContainEqual(expect.objectContaining({
+    path: '$[].name', kind: 'Removed', severity: 'High',
+  }));
+});
+
+it('compares items when some nested arrays are empty', () => {
+  const changes = diff([[], [1]], [['1']]);
+  expect(changes).toContainEqual(expect.objectContaining({
+    path: '$[][]', kind: 'Type changed', severity: 'High',
+  }));
+});
+
+it('skips descendants when a complete array loses all its items', () => {
+  const changes = diff({ items: [{ price: 2 }] }, { items: [] });
+  expect(changes).toEqual([expect.objectContaining({
+    path: '$.items', kind: 'Array evidence changed', severity: 'Review',
+  })]);
+});
+
+it('reports an object replaced by null once, without extra removals', () => {
+  const changes = diff({ profile: { name: 'A' } }, { profile: null });
+  expect(changes).toEqual([expect.objectContaining({
+    path: '$.profile', kind: 'Nullable', severity: 'Review',
+  })]);
+});
+
+it('matches the changed field even for a bracket key containing dots', () => {
+  const changes = diff({ 'a.b': 10, a: { b: 1 } }, { 'a.b': '10', a: { b: 1 } });
+  const impacts = analyzeCode('user.a.b; user["a.b"];', 'user', changes);
+  expect(impacts).toHaveLength(1);
+  expect(impacts[0].field).toBe('$["a.b"]');
+});
+
+it('does not report an array item for each field when the array becomes a string', () => {
+  const changes = diff({ items: [{ id: 123 }] }, { items: 'text' });
+  expect(changes).toEqual([{
+    path: '$.items', from: 'array', to: 'string', kind: 'Type changed', severity: 'High',
+  }]);
+});
+
+it('keeps the correct line for repeated reads and a destructured alias', () => {
+  const changes = diff({ name: 'A' }, {});
+  const code = 'user.name;\nuser?.name;\nconst { name: title } = user;';
+  const impacts = analyzeCode(code, 'user', changes);
+  expect(impacts.map(item => item.line)).toEqual([1, 2, 3]);
+  expect(impacts.map(item => item.operation)).toEqual(['read', 'read', 'destructure']);
 });

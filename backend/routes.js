@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { compare, invalid, schema, statusFor } from './comparator.js';
 import { analyzeCode } from './impactAnalyzer.js';
 
@@ -30,145 +31,155 @@ const comparison = z.object({
   optional: z.array(z.string().max(400)).max(100).default([]),
 });
 
-function required(row) {
-  if (!row) throw Object.assign(new Error('Record not found.'), { status: 404 });
-  return row;
+function required(record) {
+  if (!record) throw Object.assign(new Error('Record not found.'), { status: 404 });
+  return record;
 }
-function summary({
-  _id,
-  projectId,
-  apiName,
-  method,
-  endpoint,
-  previousVersion,
-  updatedVersion,
-  status,
-  createdAt,
-  changes,
-}) {
+
+// The dashboard and history only need a short version of each report.
+function summary(report) {
   return {
-    _id,
-    projectId,
-    apiName,
-    method,
-    endpoint,
-    previousVersion,
-    updatedVersion,
-    status,
-    createdAt,
-    count: changes.length,
+    _id: report._id,
+    projectId: report.projectId,
+    apiName: report.apiName,
+    method: report.method,
+    endpoint: report.endpoint,
+    previousVersion: report.previousVersion,
+    updatedVersion: report.updatedVersion,
+    status: report.status,
+    createdAt: report.createdAt,
+    count: report.changes.length,
   };
-}
-function explain(report) {
-  const { GROQ_API_KEY, GROQ_MODEL, PYTHON_BIN } = process.env;
-  const unavailable = (message) => Object.assign(new Error(message), { status: 503 });
-  if (!GROQ_API_KEY || !GROQ_MODEL)
-    throw unavailable(
-      'Groq is off. Configure the key and model in backend/.env. Your report is saved.'
-    );
-  const local = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
-  const python = PYTHON_BIN || (existsSync(local) ? local : 'python');
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      python,
-      ['groq_ai.py'],
-      {
-        timeout: 22000,
-        maxBuffer: 64000,
-        env: {
-          PATH: process.env.PATH,
-          SystemRoot: process.env.SystemRoot,
-          PYTHONUTF8: '1',
-          GROQ_API_KEY,
-          GROQ_MODEL,
-        },
-      },
-      (error, result) => {
-        if (error || !result.trim())
-          reject(
-            unavailable(
-              'Groq could not respond. Check Python, your key and model. Your report is saved.'
-            )
-          );
-        else resolve(result.trim());
-      }
-    );
-    child.stdin.on('error', () => reject(unavailable('Could not start Python.')));
-    child.stdin.end(
-      JSON.stringify({ changes: report.changes.slice(0, 30), impacts: report.impacts.slice(0, 20) })
-    );
-  });
 }
 
 export function routes(db) {
   const router = Router();
-  const owned = (req) => ({ owner: req.owner, _id: req.params.id });
+  const owned = req => ({ _id: req.params.id, owner: req.owner });
+
   router.get('/dashboard', async (req, res) => {
     const filter = { owner: req.owner };
     const projects = await db.projects.all(filter);
     const reports = await db.reports.all(filter);
     res.json({ name: req.userName, projects, reports: reports.map(summary), demo: db.demo });
   });
-  router.get('/projects', async (req, res) =>
-    res.json(await db.projects.all({ owner: req.owner }))
-  );
+
+  router.get('/projects', async (req, res) => {
+    const projects = await db.projects.all({ owner: req.owner });
+    res.json(projects);
+  });
+
   router.post('/projects', async (req, res) => {
     const data = projectInput.parse(req.body);
-    res.status(201).json(await db.projects.add({ ...data, owner: req.owner }));
+    const project = await db.projects.add({ ...data, owner: req.owner });
+    res.status(201).json(project);
   });
+
   router.put('/projects/:id', async (req, res) => {
-    res.json(required(await db.projects.update(owned(req), projectInput.parse(req.body))));
+    const data = projectInput.parse(req.body);
+    const project = await db.projects.update(owned(req), data);
+    res.json(required(project));
   });
+
   router.delete('/projects/:id', async (req, res) => {
-    required(await db.projects.first(owned(req)));
+    const filter = owned(req);
+    required(await db.projects.first(filter));
     await db.reports.remove({ owner: req.owner, projectId: req.params.id });
-    await db.projects.remove(owned(req));
+    await db.projects.remove(filter);
     res.json({ ok: true });
   });
+
   router.post('/compare', async (req, res) => {
+    // Separate raw samples and code so they never become part of the saved report.
     const { previous, current, code, ...info } = comparison.parse(req.body);
-    required(await db.projects.first({ owner: req.owner, _id: info.projectId }));
+    const project = await db.projects.first({ owner: req.owner, _id: info.projectId });
+    required(project);
+
     const previousSchema = schema(previous, 'Previous response');
     const updatedSchema = schema(current, 'Updated response');
-    if (info.optional.some((path) => !previousSchema.some((f) => f.path === path)))
-      throw invalid(
-        'An optional path is missing from the previous response. Use paths like $.email.'
-      );
+    const knownPaths = previousSchema.map(field => field.path);
+    for (const path of info.optional) {
+      if (!knownPaths.includes(path)) {
+        throw invalid('An optional path is missing from the previous response. Use paths like $.email.');
+      }
+    }
+
     const changes = compare(previousSchema, updatedSchema, info.optional);
     const impacts = analyzeCode(code, info.variable, changes);
+    const status = statusFor(changes);
     const report = await db.reports.add({
-      ...info,
-      owner: req.owner,
-      previousSchema,
-      updatedSchema,
-      changes,
-      impacts,
-      status: statusFor(changes),
+      ...info, owner: req.owner, previousSchema, updatedSchema, changes, impacts, status,
     });
     res.status(201).json(report);
   });
-  router.get('/reports', async (req, res) =>
-    res.json((await db.reports.all({ owner: req.owner })).map(summary))
-  );
-  router.get('/reports/:id', async (req, res) =>
-    res.json(required(await db.reports.first(owned(req))))
-  );
+
+  router.get('/reports', async (req, res) => {
+    const reports = await db.reports.all({ owner: req.owner });
+    res.json(reports.map(summary));
+  });
+
+  router.get('/reports/:id', async (req, res) => {
+    const report = await db.reports.first(owned(req));
+    res.json(required(report));
+  });
+
   router.delete('/reports/:id', async (req, res) => {
-    required(await db.reports.first(owned(req)));
-    await db.reports.remove(owned(req));
+    const filter = owned(req);
+    required(await db.reports.first(filter));
+    await db.reports.remove(filter);
     res.json({ ok: true });
   });
+
   const aiLimit = rateLimit({
     windowMs: 60000,
     limit: 5,
     message: { error: 'Wait a minute before requesting another explanation.' },
   });
+
   router.post('/explain', aiLimit, async (req, res) => {
-    const filter = { _id: z.string().uuid().parse(req.body?.reportId), owner: req.owner };
+    const reportId = z.string().uuid().parse(req.body?.reportId);
+    const filter = { _id: reportId, owner: req.owner };
     const report = required(await db.reports.first(filter));
     if (report.aiExplanation) return res.json(report);
+
     const aiExplanation = await explain(report);
-    res.json(required(await db.reports.update(filter, { aiExplanation })));
+    const updated = await db.reports.update(filter, { aiExplanation });
+    res.json(required(updated));
   });
+
   return router;
+}
+
+// Only a saved report's findings are sent to Python.
+function explain(report) {
+  const { GROQ_API_KEY, GROQ_MODEL, PYTHON_BIN, PATH, SystemRoot } = process.env;
+  const unavailable = message => Object.assign(new Error(message), { status: 503 });
+  if (!GROQ_API_KEY || !GROQ_MODEL) {
+    throw unavailable('Groq is off. Configure the key and model in backend/.env. Your report is saved.');
+  }
+
+  const local = process.platform === 'win32' ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+  const interpreter = resolve(import.meta.dirname, local);
+  const python = PYTHON_BIN || (existsSync(interpreter) ? interpreter : 'python');
+  const options = {
+    cwd: import.meta.dirname,
+    timeout: 22000,
+    maxBuffer: 64000,
+    env: { PATH, SystemRoot, PYTHONUTF8: '1', GROQ_API_KEY, GROQ_MODEL },
+  };
+  const evidence = {
+    changes: report.changes.slice(0, 30),
+    impacts: report.impacts.slice(0, 20),
+  };
+
+  return new Promise((resolve, reject) => {
+    const child = execFile(python, ['groq_ai.py'], options, (error, output) => {
+      if (error || !output.trim()) {
+        reject(unavailable('Groq could not respond. Check Python, your key and model. Your report is saved.'));
+      } else {
+        resolve(output.trim());
+      }
+    });
+    child.stdin.on('error', () => reject(unavailable('Could not start Python.')));
+    child.stdin.end(JSON.stringify(evidence));
+  });
 }

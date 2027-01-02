@@ -2,51 +2,65 @@ import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { User, Project, Report } from './models.js';
 
-// The small demo adapter supports only the exact-match filters used in this app.
-function memoryTable() {
-  let rows = [];
-  const match = (row, filter) => Object.entries(filter).every(([k, v]) => row[k] === v);
+export async function connect(uri) {
+  if (!uri) {
+    return { demo: true, users: demoCollection(), projects: demoCollection(), reports: demoCollection() };
+  }
+
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 8000 });
+  await User.init(); // Wait for the unique email index before accepting sign-ups.
   return {
-    first: (filter) => rows.find((row) => match(row, filter)),
-    all: (filter) => rows.filter((row) => match(row, filter)),
-    add: (data) => {
-      if (data.email && rows.some((r) => r.email === data.email))
-        throw Object.assign(new Error(), { code: 11000 });
+    demo: false,
+    users: mongoCollection(User),
+    projects: mongoCollection(Project),
+    reports: mongoCollection(Report),
+  };
+}
+
+function mongoCollection(Model) {
+  return {
+    first: filter => Model.findOne(filter).lean(),
+    all: filter => Model.find(filter).sort({ createdAt: -1 }).lean(),
+    async add(data) {
+      const document = await Model.create({ ...data, _id: randomUUID() });
+      return document.toObject();
+    },
+    update(filter, changes) {
+      const options = { returnDocument: 'after', runValidators: true };
+      return Model.findOneAndUpdate(filter, { $set: changes }, options).lean();
+    },
+    remove: filter => Model.deleteMany(filter),
+  };
+}
+
+// The demo uses arrays, with the same five operations as MongoDB.
+function demoCollection() {
+  let rows = [];
+  function matches(row, filter) {
+    return Object.keys(filter).every(key => row[key] === filter[key]);
+  }
+  function first(filter) {
+    return rows.find(row => matches(row, filter));
+  }
+
+  return {
+    first,
+    all: filter => rows.filter(row => matches(row, filter)),
+    add(data) {
+      if (data.email && first({ email: data.email })) {
+        throw Object.assign(new Error('Duplicate email'), { code: 11000 });
+      }
       const row = { ...data, _id: randomUUID(), createdAt: new Date() };
       rows.unshift(row);
       return row;
     },
-    update: (filter, patch) => {
-      const row = rows.find((r) => match(r, filter));
-      if (row) Object.assign(row, patch);
+    update(filter, changes) {
+      const row = first(filter);
+      if (row) Object.assign(row, changes);
       return row;
     },
-    remove: (filter) => {
-      rows = rows.filter((r) => !match(r, filter));
+    remove(filter) {
+      rows = rows.filter(row => !matches(row, filter));
     },
   };
-}
-
-function mongoTable(Model) {
-  return {
-    first: (filter) => Model.findOne(filter).lean(),
-    all: (filter) => Model.find(filter).sort({ createdAt: -1 }).lean(),
-    add: async (data) => (await Model.create({ ...data, _id: randomUUID() })).toObject(),
-    update: (filter, patch) =>
-      Model.findOneAndUpdate(
-        filter,
-        { $set: patch },
-        { returnDocument: 'after', runValidators: true }
-      ).lean(),
-    remove: (filter) => Model.deleteMany(filter),
-  };
-}
-
-export async function connect(uri) {
-  if (uri) {
-    await mongoose.connect(uri, { serverSelectionTimeoutMS: 8000 });
-    await User.init();
-  }
-  const table = uri ? mongoTable : memoryTable;
-  return { users: table(User), projects: table(Project), reports: table(Report), demo: !uri };
 }
