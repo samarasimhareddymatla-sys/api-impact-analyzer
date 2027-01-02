@@ -1,83 +1,136 @@
 # API Impact Analyzer
 
-A MERN developer tool for checking whether an updated API response could break a React client. Compare two JSON samples, optionally paste JavaScript or JSX, then review affected lines. A numeric salary becoming a string can break a call to `toFixed()` even if the response still returns HTTP 200.
+An API can return HTTP 200 and still break a React page. If an employee's salary changes from `50000` to `"50000"`, the call `user.salary.toFixed(2)` fails because the new value is a string.
 
-![Sample analysis showing nine contract changes and five affected references](docs/results.png)
+API Impact Analyzer compares two JSON responses and highlights the lines of JavaScript or JSX that use changed fields. It works with pasted samples, so you can check a proposed response before deploying an API.
 
-## Run on Windows
+[Quick start](#quick-start) · [Sample comparison](#try-the-employee-example) · [Code0 activities](#development-with-code0) · [Tests](#testing-and-build) · [API reference](#api-reference)
 
-Use Node.js 24 or newer with npm. The app uses npm workspaces with one lockfile at the root. Open the extracted folder containing **both** backend and frontend in VS Code. Stop any earlier servers on ports 5000 and 5173 with Ctrl+C. Run these in the root PowerShell terminal.
+## Quick start
+
+Use **Node.js 24 or newer** with npm. The project uses npm workspaces and a single lockfile in the root folder.
 
 ```powershell
+git clone https://github.com/samarasimhareddymatla-sys/api-impact-analyzer.git
+cd api-impact-analyzer
 npm ci
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). The default demo needs no credentials or Python. Use fictional account details. All demo records disappear when the backend process restarts, including after backend code edits. MongoDB and Groq can be enabled independently.
+If you already have the project, run the last two commands from the folder containing `backend`, `frontend` and `samples`.
 
-## Two-minute demo
+Open [localhost:5173](http://localhost:5173). The default demo runs without database credentials, Python or an AI key. **Demo accounts and reports disappear when the backend restarts.** Use fictional data. To keep reports across restarts, [connect MongoDB](#mongodb-storage).
 
-1. Create an account. Select **Open sample** on the dashboard. This creates or reuses the Employee portal project.
-2. Inspect the two JSON responses. The frontend snippet reads the result from a variable named `user`.
-3. Select **Compare & save**. Expect three removals, three additions, three type changes and five affected references. Line 3 uses `user.salary.toFixed(2)`. A string lacks that number method.
-4. Select **Download JSON**. Use **History** to filter by project or status and reopen the report. Log out and sign back in to check data isolation and persistence during this run.
-5. Try your own project. Enter an endpoint path such as `/employees/101` with no hostname or query string. The app compares pasted data and never calls that endpoint. Give optional paths like `$.email` and `$.address.city` to flag missing optional fields for review.
+## Try the employee example
 
-[Dashboard](docs/dashboard.png) · [Comparison form](docs/comparison.png) · [Sample inputs](samples/)
+1. Select **Create a new account**, then **Open sample** on the dashboard.
+2. Compare the [previous response](samples/previous-response.json) with the [updated response](samples/updated-response.json). The [example JSX](samples/frontend-example.jsx) uses `user` as the response variable.
+3. Click **Compare & save**. The report shows **9 changes** and **5 affected references**. Three removed fields and three type changes are High. Three additions are Low.
+4. Look at line 3. To verify the finding, reopen the sample, change `"salary": "50000"` to `"salary": 50000` in the updated response and compare again. The salary warning disappears, leaving **8 changes and 4 references**.
+5. Use **History** to filter by project, status, API name or path. Reopen either report and use **Download JSON** to inspect the findings.
 
-## Connect MongoDB later
+![Employee report showing six high-severity changes, three low-severity additions and five affected frontend references](docs/results.png)
 
-1. Stop the app. In Atlas, create a database user with read/write access to the project database and allow your current IP. Copy the Node.js connection string. Keep it private.
-2. Run the following at the project root. The first command creates a local configuration file only if absent. The second prints a random secret to paste into the file.
+[Dashboard screenshot](docs/dashboard.png) · [Comparison form screenshot](docs/comparison.png)
+
+## Features
+
+- Create, edit and delete projects. Each signed-in user has a separate report history.
+- Compare nested objects and arrays, format JSON and mark optional paths such as `$.email`. The endpoint is a label. The app never calls the supplied endpoint.
+- Trace changed fields to line numbers, property reads and method calls in pasted JavaScript or JSX. The analyzer parses the snippet without executing it.
+- Request an optional Groq explanation after saving a comparison. The report remains available if the explanation fails.
+
+## Development with Code0
+
+I used the [Code0 VS Code extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0) for three debugging reviews. I reproduced the issues independently before applying the fixes. ChatGPT also assisted with implementation, refactoring and testing.
+
+| Task | What Code0 helped identify | What I verified and changed |
+| --- | --- | --- |
+| Severity totals | Groq generated a count in its explanation that disagreed with the saved changes. | I grouped the exported JSON by severity in PowerShell and confirmed 6 High and 3 Low. React now counts the saved findings. The Groq prompt asks for qualitative guidance. |
+| Type classification | The empty-array and null checks could hide an incompatible type. | I reproduced both cases with Node.js. After the fix, an empty array becoming a string and a number becoming a mix of strings and nulls both report High. I added two regression tests. |
+| Frontend references | The analyzer used the start of a multiline expression and missed properties read through destructuring. | I tested both snippets in Node.js. The property moved from line 1 to the correct line 3 in the report, and both destructured fields were detected. I added two regression tests. |
+
+The [Code0 verification log](docs/CODE0_USAGE.md) includes the examples, independent checks and links to the corresponding commits.
+
+## Architecture and technologies
+
+| Layer | Implementation |
+| --- | --- |
+| Interface | React, Vite and plain CSS. The [comparison form](frontend/src/Compare.jsx) reads the inputs on submission. [Results](frontend/src/Results.jsx) displays severity totals, affected lines and the optional explanation. |
+| API | Node.js and Express. [Routes](backend/routes.js) validate requests with Zod and check project ownership. [Authentication](backend/auth.js) uses bcrypt and an eight-hour JWT in an HTTP-only cookie. |
+| Analysis | The [comparator](backend/comparator.js) collects field paths and observed types. The [impact analyzer](backend/impactAnalyzer.js) uses Babel to match those paths to code references. |
+| Storage | [Mongoose models](backend/models.js) store users, projects and reports in MongoDB. [The storage layer](backend/db.js) also supports temporary demo data. |
+| Optional AI | Node passes selected findings through standard input to a [Python script](backend/groq_ai.py) that calls the Groq SDK. |
+
+Vite forwards `/api` requests to Express on port 5000 during development. After a build, Express serves both the frontend and API. See the [request walkthrough](docs/WALKTHROUGH.md) for a worked example.
+
+### How severity is assigned
+
+| Severity | Rule | Example |
+| --- | --- | --- |
+| High | A field disappears without being marked optional, or its type becomes incompatible. | `salary` changes from a number to a string. |
+| Review | An optional field disappears, nullability changes or an empty array limits the available evidence. | `items` changes from a populated array to `[]`. |
+| Low | A field appears in the updated response. | `department` is added. |
+
+The comparator ignores object key order and changes in values that keep the same type. It reports a removed subtree once. When both samples still contain comparable children, it checks them even if the parent becomes nullable.
+
+## MongoDB storage
+
+For local MongoDB, use a database URI such as `mongodb://127.0.0.1:27017/apiImpactAnalyzer`. For Atlas, create a database user with read and write access to the project database, allow your current IP and copy the driver connection string. Include the database name and URL-encode special characters in the password.
+
+Stop the app. From the project root in PowerShell, create the configuration file if needed and generate a private JWT secret.
 
 ```powershell
 if (!(Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ```
 
-3. Set `JWT_SECRET` to that output. Set `MONGODB_URI` to your connection string with the password URL-encoded and the database name before any question mark. Example format only:
+In `backend/.env`, set `MONGODB_URI` to the connection string and `JWT_SECRET` to the generated value. Keep this file private. Restart with `npm run dev` and check for **MongoDB connected**. Register an account in the selected database. Demo records do not migrate. If a configured database is unreachable, startup stops.
 
-```dotenv
-MONGODB_URI=mongodb+srv://USERNAME:PASSWORD@HOST/apiImpactAnalyzer
-```
+## Optional Groq explanations
 
-4. Restart with `npm run dev`. Check for **MongoDB connected**. Register a new account in this database. Save a comparison, restart the server and confirm the report remains. Demo rows are never migrated. A failed database connection stops startup to prevent accidental temporary storage.
+The comparison engine runs independently of Groq. To enable explanations, use Python 3.13 and install the Python requirements from the project root.
 
-## Optional Groq explanation
-
-Use Python 3.13. Node loads the key from the backend environment and invokes Python with an argument list. Input travels through standard input. From the root on Windows, run:
+**Windows PowerShell**
 
 ```powershell
 python -m venv backend/.venv
 .\backend\.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
 ```
 
-On macOS or Linux use `python3 -m venv backend/.venv` and `backend/.venv/bin/python -m pip install -r backend/requirements.txt`. For a different interpreter location set `PYTHON_BIN` to its full path.
+**macOS or Linux**
 
-Set `GROQ_API_KEY` and `GROQ_MODEL` in `backend/.env` using a chat model available in your [Groq console](https://console.groq.com/). Restart and select **Explain changes** on a saved report. A request sends up to 30 differences and 20 reference records, including field names, types, operations and line numbers. Use synthetic inputs. Never paste passwords, tokens, private code or customer data. The response is cached on the report. If the call fails, the deterministic report still works.
+```bash
+python3 -m venv backend/.venv
+backend/.venv/bin/python -m pip install -r backend/requirements.txt
+```
 
-## Architecture
+Set `GROQ_API_KEY` and `GROQ_MODEL` in `backend/.env` using a chat model available in your [Groq console](https://console.groq.com/). If the Python interpreter is elsewhere, set `PYTHON_BIN` to its full path. Restart the backend and select **Explain changes** on a saved report.
 
-React and Vite serve five screens with plain CSS. Vite proxies `/api` to Express on port 5000. In the built application Express also serves React. MongoDB uses three collections through Mongoose. Each project and report belongs to the signed-in user. Deleting a project removes its reports.
+The request sends up to 30 changes and 20 reference records, including field names, types, operations and line numbers. Review the field names before sending. Use synthetic examples without credentials or customer data. Successful explanations are saved on the report. Check AI suggestions against the comparison table.
 
-| Backend file | Responsibility |
-| --- | --- |
-| server.js | Starts Express, validates configuration and handles errors |
-| db.js | Chooses temporary storage or MongoDB |
-| models.js | Defines users, projects and reports |
-| auth.js | Validates registration, hashes passwords with bcrypt and checks eight-hour JWT cookies |
-| routes.js | Checks ownership, validates input, runs comparisons and manages reports |
-| comparator.js | Recursively extracts field types, compares paths and assigns severity |
-| impactAnalyzer.js | Parses JavaScript and JSX with Babel and matches property reads to changes |
-| groq_ai.py | Generates an optional plain-language explanation |
+## Testing and build
 
-### Comparison rules
+Run the automated tests from the project root.
 
-Each path maps to a set of observed types. For example, `$.items[].price` represents prices across the items array. The algorithm ignores key order and ordinary value changes. It reports a changed parent once to avoid counting all descendants as separate failures. High severity covers missing fields and changed types. Optional removals, new nulls and changed empty-array evidence need review. Additions are low severity. The frontend parser visits direct property access, optional chains, literal brackets and numeric array indices without executing code.
+```powershell
+npm test
+```
 
-### API reference
+All **39 tests** passed with temporary storage and with a local MongoDB instance. Vitest and Supertest cover comparison rules, JavaScript analysis, validation, authentication, account isolation and report history. See [test results and reproduction steps](docs/TESTING.md).
 
-Send JSON for each write, including an empty object for deletes and logout. Browser requests use the session cookie. Errors use an `error` property.
+To preview the built application, stop the development servers first.
+
+```powershell
+npm run build
+npm start
+```
+
+Open [127.0.0.1:5000](http://127.0.0.1:5000). For production, use HTTPS, set `NODE_ENV=production`, configure MongoDB and supply a private JWT secret. Install the Python requirements on the same host if enabling Groq.
+
+## API reference
+
+The browser sends the session cookie automatically. Send JSON for write requests, including `{}` for deletes and logout. Errors return an `error` property.
 
 | Method | Path | Use |
 | --- | --- | --- |
@@ -88,10 +141,12 @@ Send JSON for each write, including an empty object for deletes and logout. Brow
 | GET | /api/dashboard | Current name, projects and report summaries |
 | GET, POST | /api/projects | List or create with name and description |
 | PUT, DELETE | /api/projects/:id | Update name and description or remove |
-| POST | /api/compare | Save a comparison, example below |
+| POST | /api/compare | Compare samples and save the report |
 | GET | /api/reports | List summaries |
 | GET, DELETE | /api/reports/:id | Open or delete a report |
 | POST | /api/explain | Supply reportId to request an explanation |
+
+For `POST /api/compare`, replace `REPLACE_WITH_PROJECT_UUID` with the `_id` of a project owned by the signed-in user. The `previous` and `current` properties contain JSON strings.
 
 ```json
 {
@@ -109,26 +164,10 @@ Send JSON for each write, including an empty object for deletes and logout. Brow
 }
 ```
 
-## Testing and build
+## Known limitations
 
-```powershell
-npm test
-npm run build
-npm start
-```
-
-Stop the dev server before `npm start`. Visit [127.0.0.1:5000](http://127.0.0.1:5000) for the built app. To host the app, build from the root and use the same start command behind HTTPS. Set `NODE_ENV=production`, a private random JWT secret and a database URI. For AI, install the Python requirements on the same host and point PYTHON_BIN to that interpreter.
-
-See [test results and checks](docs/TESTING.md) and [technical walkthrough](docs/WALKTHROUGH.md).
-
-## Limitations
-
-- A pair of samples cannot establish a full contract, infer mandatory fields reliably or prove a rename. Arrays combine observed item types and cannot detect all per-item changes. Only the previous sample's optional fields can be marked.
-- Static analysis uses a named root variable. Aliases, destructuring, dynamic keys, callback data flow and shadowed variables can produce misses or false positives. Input supports JavaScript and JSX. A finding is a review prompt.
-- Each response accepts up to 100,000 characters, 30 nesting levels, 20,000 visited values and 500 paths. The snippet limit is 30,000 characters and 200 findings. Reports store extracted schemas and reference metadata. Raw samples and code cannot be reopened.
-- For a small internship demo, project history is loaded together. Pagination, atomic cascade deletion and session revocation across devices are future improvements. Logging out clears the browser cookie. A previously copied token remains valid until expiry.
-- Groq is optional and may generate inaccurate explanations. Review its output before changing code.
-
-## AI development experience
-
-The implementation and tests were prepared with ChatGPT assistance. Code0 was used to verify the initial VS Code workspace and Git repository. The [Code0 verification log](docs/CODE0_USAGE.md) separates that check from planned debugging work. Before submission, document 3–5 actual activities here with your independent checks and results.
+- Two example responses cannot prove that a field is mandatory or that a removed field was renamed. Arrays combine observed item types, so individual records may differ.
+- Static analysis supports direct access, optional chains, literal brackets, numeric indices and simple object destructuring. Dynamic keys, nested destructuring, aliases, shadowed variables and callback data flow can lead to missed or extra references.
+- Each response is limited to 100,000 characters, 30 nesting levels, 20,000 visited values and 500 paths. Code snippets are limited to 30,000 characters and 200 findings.
+- Reports retain schemas and reference metadata. The original responses and pasted source code cannot be restored from a report.
+- History loads all report summaries at once. Deleting a project removes its reports in a separate database operation. Logout clears the browser cookie, but a previously copied token can remain valid until expiry.
